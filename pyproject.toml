@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=65.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "roadsense"
+version = "0.1.0"
+description = "RoadSense AI Research Lab: Reliability-Guided Active Learning for Road Intelligence Under Distribution Shift."
+requires-python = ">=3.11"
+dependencies = [
+    "pyyaml>=6.0",
+    "numpy>=1.26",
+    "pandas>=2.2,<3",
+    "scipy>=1.11",
+    "scikit-learn>=1.4",
+    "pillow>=10.0",
+    "opencv-python>=4.8",
+    "torch>=2.1",
+    "torchvision>=0.16",
+    "ultralytics>=8.0",
+    "xgboost>=2.0",
+    "mlflow>=2.10",
+    "evidently>=0.7,<0.8",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.4",
+]
+
+[project.scripts]
+roadsense = "roadsense.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

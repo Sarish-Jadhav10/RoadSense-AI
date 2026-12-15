@@ -1,0 +1,19 @@
+environment: colab
+
+paths:
+  data_root: /content/drive/MyDrive/RoadSense-AI/data
+  raw_dir: /content/drive/MyDrive/RoadSense-AI/data/raw
+  interim_dir: /content/drive/MyDrive/RoadSense-AI/data/interim
+  processed_dir: /content/drive/MyDrive/RoadSense-AI/data/processed
+  splits_dir: ./data/splits
+  artifacts_dir: /content/drive/MyDrive/RoadSense-AI/artifacts
+  checkpoints_dir: /content/drive/MyDrive/RoadSense-AI/artifacts/checkpoints
+  reports_dir: /content/drive/MyDrive/RoadSense-AI/artifacts/reports
+  mlflow_tracking_uri: /content/drive/MyDrive/RoadSense-AI/mlruns
+
+hardware:
+  device: auto
+  vram_limit_gb: 15.0
+  batch_size: 8
+  num_workers: 4
+  amp: true

@@ -1,0 +1,19 @@
+environment: local
+
+paths:
+  data_root: D:/RoadSense-AI/data
+  raw_dir: D:/RoadSense-AI/data/raw
+  interim_dir: D:/RoadSense-AI/data/interim
+  processed_dir: D:/RoadSense-AI/data/processed
+  splits_dir: ./data/splits
+  artifacts_dir: ./artifacts
+  checkpoints_dir: ./artifacts/checkpoints
+  reports_dir: ./artifacts/reports
+  mlflow_tracking_uri: ./mlruns
+
+hardware:
+  device: auto
+  vram_limit_gb: 4.0
+  batch_size: 2
+  num_workers: 2
+  amp: true

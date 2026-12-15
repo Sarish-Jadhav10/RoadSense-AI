@@ -1,0 +1,49 @@
+environment: base
+
+project:
+  name: RoadSense AI
+  thesis: Reliability-Guided Active Learning for Road Intelligence Under Distribution Shift
+  seed: 42
+  deterministic: true
+
+paths:
+  data_root: ./data
+  raw_dir: ./data/raw
+  interim_dir: ./data/interim
+  processed_dir: ./data/processed
+  splits_dir: ./data/splits
+  artifacts_dir: ./artifacts
+  checkpoints_dir: ./artifacts/checkpoints
+  reports_dir: ./artifacts/reports
+  mlflow_tracking_uri: ./mlruns
+
+hardware:
+  device: auto
+  vram_limit_gb: 4.0
+  batch_size: 2
+  num_workers: 2
+  amp: true
+
+data:
+  dataset: bdd100k
+  split_by: sequence
+  source_conditions:
+    weather:
+      - clear
+    timeofday:
+      - daytime
+  al_pool_conditions:
+    weather:
+      - rainy
+      - overcast
+    timeofday:
+      - dawn/dusk
+  unseen_shift_conditions:
+    weather:
+      - foggy
+    timeofday:
+      - night
+
+model:
+  detector: yolov8n
+  imgsz: 640

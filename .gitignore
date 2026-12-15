@@ -1,0 +1,21 @@
+# Virtual environments
+.venv/
+venv/
+
+# Python caches
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Local data and large artifacts
+data/raw/
+data/interim/
+data/processed/
+artifacts/checkpoints/
+mlruns/
+
+# Environment and IDE
+.env
+.vscode/
+.DS_Store
