@@ -8,6 +8,7 @@ from pathlib import Path
 
 from roadsense.active_learning import (
     AL_STRATEGIES,
+    run_al_experiment,
     run_al_selection_pipeline,
     run_drift_diagnostics,
 )
@@ -16,6 +17,7 @@ from roadsense.data import (
     assign_domains_and_splits,
     build_manifest,
     export_yolo_dataset,
+    fetch_bdd100k_subset,
     parse_bdd100k_labels,
     write_split_artifacts,
 )
@@ -150,6 +152,28 @@ def build_parser() -> argparse.ArgumentParser:
     al_parser.add_argument("--raw-dir", type=Path, default=None)
     al_parser.add_argument("--temperature-path", type=Path, default=None)
     al_parser.add_argument("--output-dir", type=Path, default=None)
+
+    fetch_parser = subparsers.add_parser(
+        "fetch-bdd100k",
+        help="Automatically download a balanced BDD100K subset from HuggingFace",
+    )
+    fetch_parser.add_argument("--env", choices=("local", "colab"), default=None)
+    fetch_parser.add_argument("--raw-dir", type=Path, default=None)
+    fetch_parser.add_argument("--source-count", type=int, default=600)
+    fetch_parser.add_argument("--al-pool-count", type=int, default=400)
+    fetch_parser.add_argument("--unseen-count", type=int, default=300)
+
+    exp_parser = subparsers.add_parser(
+        "run-al-experiment",
+        help="Run full baseline -> calibrate -> drift -> 4-strategy AL retrain -> unseen eval loop",
+    )
+    exp_parser.add_argument("--env", choices=("local", "colab"), default=None)
+    exp_parser.add_argument("--dataset-yaml", type=Path, default=None)
+    exp_parser.add_argument("--weights", type=str, default=None)
+    exp_parser.add_argument("--baseline-epochs", type=int, default=None)
+    exp_parser.add_argument("--retrain-epochs", type=int, default=None)
+    exp_parser.add_argument("--budget-frames", type=int, default=None)
+    exp_parser.add_argument("--seeds", type=int, nargs="+", default=None)
     return parser
 
 
@@ -277,6 +301,36 @@ def _run_select_al(args: argparse.Namespace) -> int:
     return 0
 
 
+def _run_fetch_bdd100k(args: argparse.Namespace) -> int:
+    cfg = load_config(env=args.env)
+    raw_dir = Path(args.raw_dir) if args.raw_dir is not None else Path(cfg["paths"]["raw_dir"])
+    result = fetch_bdd100k_subset(
+        raw_dir=raw_dir,
+        data_cfg=cfg["data"],
+        source_count=args.source_count,
+        al_pool_count=args.al_pool_count,
+        unseen_count=args.unseen_count,
+        seed=int(cfg["project"]["seed"]),
+    )
+    print(json.dumps(result, indent=2))
+    return 0
+
+
+def _run_al_experiment_cmd(args: argparse.Namespace) -> int:
+    cfg = load_config(env=args.env)
+    result = run_al_experiment(
+        cfg=cfg,
+        dataset_yaml=args.dataset_yaml,
+        weights=args.weights,
+        baseline_epochs=args.baseline_epochs,
+        retrain_epochs=args.retrain_epochs,
+        budget_frames=args.budget_frames,
+        seeds=args.seeds,
+    )
+    print(json.dumps(result, indent=2))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run the RoadSense CLI."""
     parser = build_parser()
@@ -296,6 +350,10 @@ def main(argv: list[str] | None = None) -> int:
         return _run_drift_report(args)
     if args.command == "select-al":
         return _run_select_al(args)
+    if args.command == "fetch-bdd100k":
+        return _run_fetch_bdd100k(args)
+    if args.command == "run-al-experiment":
+        return _run_al_experiment_cmd(args)
 
     return 1
 

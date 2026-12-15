@@ -185,7 +185,11 @@ def parse_bdd100k_labels(
     discovered_labels = (
         sorted(label_files)
         if label_files is not None
-        else sorted(raw_path.rglob("*.json"))
+        else sorted(
+            p
+            for p in raw_path.rglob("*.json")
+            if not any(part.startswith((".", "_")) for part in p.relative_to(raw_path).parts)
+        )
     )
     if not discovered_labels:
         raise FileNotFoundError(f"No JSON label files found under {raw_path}")
