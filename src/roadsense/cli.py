@@ -14,6 +14,7 @@ from roadsense.data import (
     parse_bdd100k_labels,
     write_split_artifacts,
 )
+from roadsense.models import evaluate_detector_across_domains, train_baseline_detector
 from roadsense.reproducibility import set_seed
 from roadsense.runtime import get_runtime_info
 
@@ -64,6 +65,44 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Override processed YOLO output directory from config",
     )
+
+    train_parser = subparsers.add_parser(
+        "train-baseline",
+        help="Train Day-0 YOLOv8n baseline on source_train/source_val and log to MLflow",
+    )
+    train_parser.add_argument(
+        "--env",
+        choices=("local", "colab"),
+        default=None,
+        help="Override environment profile (defaults to auto-detection)",
+    )
+    train_parser.add_argument("--dataset-yaml", type=Path, default=None)
+    train_parser.add_argument("--weights", type=str, default=None)
+    train_parser.add_argument("--epochs", type=int, default=None)
+    train_parser.add_argument("--batch-size", type=int, default=None)
+    train_parser.add_argument("--run-name", type=str, default=None)
+
+    eval_parser = subparsers.add_parser(
+        "eval-baseline",
+        help="Evaluate detector mAP and confidence calibration across domain splits",
+    )
+    eval_parser.add_argument(
+        "--weights",
+        type=Path,
+        required=True,
+        help="Path to model checkpoint (.pt)",
+    )
+    eval_parser.add_argument(
+        "--env",
+        choices=("local", "colab"),
+        default=None,
+        help="Override environment profile (defaults to auto-detection)",
+    )
+    eval_parser.add_argument("--dataset-yaml", type=Path, default=None)
+    eval_parser.add_argument("--splits", nargs="+", default=None)
+    eval_parser.add_argument("--conf", type=float, default=None)
+    eval_parser.add_argument("--iou", type=float, default=None)
+    eval_parser.add_argument("--report-name", type=str, default="baseline_shift_eval")
     return parser
 
 
@@ -119,6 +158,35 @@ def _run_prepare_splits(args: argparse.Namespace) -> int:
     return 0
 
 
+def _run_train_baseline(args: argparse.Namespace) -> int:
+    cfg = load_config(env=args.env)
+    summary = train_baseline_detector(
+        cfg=cfg,
+        dataset_yaml=args.dataset_yaml,
+        weights=args.weights,
+        epochs=args.epochs,
+        batch_size=args.batch_size,
+        run_name=args.run_name,
+    )
+    print(json.dumps(summary, indent=2))
+    return 0
+
+
+def _run_eval_baseline(args: argparse.Namespace) -> int:
+    cfg = load_config(env=args.env)
+    report = evaluate_detector_across_domains(
+        cfg=cfg,
+        weights_path=args.weights,
+        dataset_yaml=args.dataset_yaml,
+        splits=args.splits,
+        conf_threshold=args.conf,
+        iou_threshold=args.iou,
+        report_name=args.report_name,
+    )
+    print(json.dumps(report, indent=2))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run the RoadSense CLI."""
     parser = build_parser()
@@ -128,6 +196,10 @@ def main(argv: list[str] | None = None) -> int:
         return _run_info(args.env)
     if args.command == "prepare-splits":
         return _run_prepare_splits(args)
+    if args.command == "train-baseline":
+        return _run_train_baseline(args)
+    if args.command == "eval-baseline":
+        return _run_eval_baseline(args)
 
     return 1
 
