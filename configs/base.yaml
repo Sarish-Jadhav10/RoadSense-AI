@@ -27,6 +27,21 @@ hardware:
 data:
   dataset: bdd100k
   split_by: sequence
+  split_ratios:
+    train: 0.70
+    val: 0.15
+    test: 0.15
+  classes:
+    - pedestrian
+    - rider
+    - car
+    - truck
+    - bus
+    - train
+    - motorcycle
+    - bicycle
+    - traffic light
+    - traffic sign
   source_conditions:
     weather:
       - clear
