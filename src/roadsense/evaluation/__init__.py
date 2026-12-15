@@ -9,6 +9,7 @@ from roadsense.evaluation.calibration import (
 from roadsense.evaluation.temperature import (
     TemperatureScaler,
     compute_frame_uncertainty,
+    compute_informative_frame_uncertainty,
 )
 
 __all__ = [
@@ -16,6 +17,7 @@ __all__ = [
     "TemperatureScaler",
     "compute_calibration_metrics",
     "compute_frame_uncertainty",
+    "compute_informative_frame_uncertainty",
     "compute_iou_matrix",
     "match_predictions_to_gt",
 ]

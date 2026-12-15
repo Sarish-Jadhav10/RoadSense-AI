@@ -174,6 +174,13 @@ def build_parser() -> argparse.ArgumentParser:
     exp_parser.add_argument("--retrain-epochs", type=int, default=None)
     exp_parser.add_argument("--budget-frames", type=int, default=None)
     exp_parser.add_argument("--seeds", type=int, nargs="+", default=None)
+    exp_parser.add_argument(
+        "--no-warm-start",
+        dest="warm_start",
+        action="store_false",
+        default=None,
+        help="Retrain each AL strategy from initial weights instead of baseline best.pt",
+    )
     return parser
 
 
@@ -326,6 +333,7 @@ def _run_al_experiment_cmd(args: argparse.Namespace) -> int:
         retrain_epochs=args.retrain_epochs,
         budget_frames=args.budget_frames,
         seeds=args.seeds,
+        warm_start=args.warm_start,
     )
     print(json.dumps(result, indent=2))
     return 0

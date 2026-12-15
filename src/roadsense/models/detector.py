@@ -230,6 +230,7 @@ def collect_split_predictions(
             {
                 "image_path": img_path,
                 "confidences": matched_confs,
+                "classes": p_cls,
                 "is_correct": matched_ok,
                 "num_gt": num_gt,
             }
@@ -245,6 +246,7 @@ def train_baseline_detector(
     weights: str | None = None,
     epochs: int | None = None,
     batch_size: int | None = None,
+    lr0: float | None = None,
     run_name: str | None = None,
     model_factory: Callable[[str], Any] | None = None,
 ) -> dict[str, Any]:
@@ -264,6 +266,7 @@ def train_baseline_detector(
     resolved_batch = int(batch_size if batch_size is not None else hw_cfg["batch_size"])
     resolved_imgsz = int(model_cfg["imgsz"])
     resolved_workers = int(hw_cfg.get("num_workers", 2))
+    resolved_lr0 = float(lr0 if lr0 is not None else train_cfg.get("lr0", 0.01))
     resolved_run_name = run_name or str(train_cfg.get("run_name", "yolov8n-source"))
     checkpoints_dir = Path(cfg["paths"]["checkpoints_dir"]).resolve()
 
@@ -281,7 +284,7 @@ def train_baseline_detector(
         device=device,
         workers=resolved_workers,
         seed=seed,
-        lr0=float(train_cfg.get("lr0", 0.01)),
+        lr0=resolved_lr0,
         patience=int(train_cfg.get("patience", 5)),
         amp=bool(hw_cfg.get("amp", True)),
         project=str(checkpoints_dir),

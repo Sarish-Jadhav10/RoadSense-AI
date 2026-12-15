@@ -80,8 +80,11 @@ evaluation:
     - unseen_shift
 
 active_learning:
-  budget_frames: 200
+  budget_frames: 250
   uncertainty_weight: 0.45
   diversity_weight: 0.35
   ood_weight: 0.20
-  empty_frame_uncertainty: 0.65
+  empty_frame_uncertainty: 0.15
+  richness_ref_boxes: 8
+  warm_start: true
+  retrain_lr0: 0.003

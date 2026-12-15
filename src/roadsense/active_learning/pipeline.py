@@ -21,7 +21,10 @@ from roadsense.diagnostics.drift import (
     extract_image_feature_table,
     run_evidently_drift_report,
 )
-from roadsense.evaluation.temperature import TemperatureScaler, compute_frame_uncertainty
+from roadsense.evaluation.temperature import (
+    TemperatureScaler,
+    compute_informative_frame_uncertainty,
+)
 from roadsense.models.detector import _default_yolo_factory, collect_split_predictions
 from roadsense.reproducibility import set_seed
 from roadsense.runtime import ensure_output_dirs, resolve_device
@@ -184,14 +187,40 @@ def run_al_selection_pipeline(
         match_gt=False,
     )
 
-    empty_unc = float(al_cfg.get("empty_frame_uncertainty", 0.65))
-    frame_uncertainties = [
-        compute_frame_uncertainty(
-            scaler.transform(pred["confidences"]),
-            empty_frame_score=empty_unc,
+    empty_unc = float(al_cfg.get("empty_frame_uncertainty", 0.15))
+    richness_ref = int(al_cfg.get("richness_ref_boxes", 8))
+    frame_uncertainties: list[float] = []
+    det_features_rows: list[list[float]] = []
+
+    for pred in frame_preds:
+        cal_confs = scaler.transform(pred["confidences"])
+        frame_uncertainties.append(
+            compute_informative_frame_uncertainty(
+                cal_confs,
+                empty_frame_score=empty_unc,
+                richness_ref_boxes=richness_ref,
+            )
         )
-        for pred in frame_preds
-    ]
+        n_dets = float(cal_confs.size)
+        if cal_confs.size > 0:
+            mean_c = float(cal_confs.mean())
+            std_c = float(cal_confs.std())
+        else:
+            mean_c = 0.0
+            std_c = 0.0
+
+        cls_arr = np.asarray(pred.get("classes", []), dtype=np.int64).ravel()
+        if cls_arr.size > 1:
+            _, counts = np.unique(cls_arr, return_counts=True)
+            probs = counts.astype(np.float64) / float(cls_arr.size)
+            cls_ent = float(-np.sum(probs * np.log2(probs)))
+        else:
+            cls_ent = 0.0
+
+        det_features_rows.append([float(np.log1p(n_dets)), mean_c, std_c, cls_ent])
+
+    det_feat_matrix = np.asarray(det_features_rows, dtype=np.float64)
+    combined_embeddings = np.hstack([feat_matrix, det_feat_matrix])
 
     enriched = al_df.reset_index(drop=True).copy()
     enriched["frame_uncertainty"] = frame_uncertainties
@@ -206,7 +235,7 @@ def run_al_selection_pipeline(
                 image_rel_paths=tuple(group["image_rel_path"].astype(str).tolist()),
                 uncertainty=float(group["frame_uncertainty"].mean()),
                 ood_score=float(group["frame_ood_score"].mean()),
-                embedding=feat_matrix[idx].mean(axis=0),
+                embedding=combined_embeddings[idx].mean(axis=0),
             )
         )
 

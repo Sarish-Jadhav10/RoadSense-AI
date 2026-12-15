@@ -32,7 +32,7 @@ class _FakeExperimentYOLO:
         save_dir = Path(kwargs["project"]) / kwargs["name"]
         w_dir = save_dir / "weights"
         w_dir.mkdir(parents=True, exist_ok=True)
-        (w_dir / "best.pt").write_text(kwargs["name"], encoding="utf-8")
+        (w_dir / "best.pt").write_text(f"{kwargs['name']}|from={Path(self.weights).name}|lr0={kwargs['lr0']}", encoding="utf-8")
         return SimpleNamespace(
             save_dir=save_dir,
             results_dict={"metrics/mAP50(B)": 0.80, "metrics/mAP50-95(B)": 0.50},
@@ -139,6 +139,8 @@ def test_run_al_experiment_and_cli(
     )
     assert Path(summary["comparison_csv"]).is_file()
     assert Path(summary["comparison_json"]).is_file()
+    assert summary["warm_start"] is True
+    assert summary["retrain_lr0"] == 0.003
     agg = summary["aggregated_by_strategy"]
     assert agg["reliability_guided"]["delta_unseen_mAP50_vs_random"] > 0.0
 

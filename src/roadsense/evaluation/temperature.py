@@ -52,6 +52,33 @@ def compute_frame_uncertainty(
     return float(np.clip(score, 0.0, 1.0))
 
 
+def compute_informative_frame_uncertainty(
+    calibrated_confidences: np.ndarray | list[float],
+    empty_frame_score: float = 0.15,
+    richness_ref_boxes: int = 8,
+    top_k: int = 5,
+) -> float:
+    """Density-weighted detection uncertainty favoring ambiguous, object-rich scenes.
+
+    Prevents empty or 1-box noisy frames from dominating uncertainty-only selection.
+    """
+    confs = np.asarray(calibrated_confidences, dtype=np.float64).ravel()
+    if confs.size == 0:
+        return float(np.clip(empty_frame_score, 0.0, 1.0))
+
+    p = np.clip(confs, _PROB_EPS, 1.0 - _PROB_EPS)
+    entropy = -(p * np.log2(p) + (1.0 - p) * np.log2(1.0 - p))
+    per_box = 0.5 * entropy + 0.5 * (1.0 - p)
+
+    # Focus on the most uncertain detections rather than diluting busy scenes with easy cars.
+    k = min(max(1, int(top_k)), per_box.size)
+    top_unc = float(np.mean(np.sort(per_box)[-k:]))
+
+    ref = max(1, int(richness_ref_boxes))
+    richness = min(1.0, float(np.log1p(confs.size) / np.log1p(ref)))
+    return float(np.clip(top_unc * richness, 0.0, 1.0))
+
+
 @dataclass
 class TemperatureScaler:
     """Scalar temperature calibration fitted on validation detection outcomes."""

@@ -103,6 +103,8 @@ def run_al_experiment(
     budget_frames: int | None = None,
     seeds: list[int] | tuple[int, ...] | None = None,
     strategies: list[str] | tuple[str, ...] = AL_STRATEGIES,
+    warm_start: bool | None = None,
+    retrain_lr0: float | None = None,
     model_factory: Callable[[str], Any] | None = None,
 ) -> dict[str, Any]:
     """Run the full thesis loop across seeds and strategies:
@@ -111,11 +113,12 @@ def run_al_experiment(
     """
     dirs = ensure_output_dirs(cfg)
     yaml_path = _resolve_dataset_yaml(cfg, dataset_yaml=dataset_yaml)
+    al_cfg = cfg.get("active_learning", {})
     seed_list = [int(s) for s in (seeds if seeds else [cfg["project"]["seed"]])]
     resolved_budget = int(
         budget_frames
         if budget_frames is not None
-        else cfg.get("active_learning", {}).get("budget_frames", 200)
+        else al_cfg.get("budget_frames", 250)
     )
     resolved_base_epochs = int(
         baseline_epochs
@@ -124,6 +127,14 @@ def run_al_experiment(
     )
     resolved_retrain_epochs = int(
         retrain_epochs if retrain_epochs is not None else resolved_base_epochs
+    )
+    use_warm_start = bool(
+        al_cfg.get("warm_start", True) if warm_start is None else warm_start
+    )
+    resolved_retrain_lr0 = (
+        float(retrain_lr0 if retrain_lr0 is not None else al_cfg.get("retrain_lr0", 0.003))
+        if use_warm_start
+        else None
     )
     init_weights = weights or f"{cfg['model']['detector']}.pt"
 
@@ -200,8 +211,9 @@ def run_al_experiment(
             retrain = train_baseline_detector(
                 cfg=seed_cfg,
                 dataset_yaml=combined_yaml,
-                weights=init_weights,
+                weights=str(base_weights) if use_warm_start else init_weights,
                 epochs=resolved_retrain_epochs,
+                lr0=resolved_retrain_lr0,
                 run_name=f"al-{strat}-seed{seed}",
                 model_factory=model_factory,
             )
@@ -261,6 +273,8 @@ def run_al_experiment(
         "environment": cfg["environment"],
         "seeds": seed_list,
         "budget_frames": resolved_budget,
+        "warm_start": use_warm_start,
+        "retrain_lr0": resolved_retrain_lr0,
         "drift_summary_path": drift_report.get("summary_path"),
         "comparison_csv": str(csv_path),
         "aggregated_by_strategy": agg_summary,
@@ -274,7 +288,13 @@ def run_al_experiment(
     mlflow.set_tracking_uri(tracking_uri)
     mlflow.set_experiment(str(cfg.get("training", {}).get("experiment_name", "roadsense-baseline")))
     with mlflow.start_run(run_name="al-ablation-summary"):
-        mlflow.log_params({"seeds": str(seed_list), "budget_frames": resolved_budget})
+        mlflow.log_params(
+            {
+                "seeds": str(seed_list),
+                "budget_frames": resolved_budget,
+                "warm_start": use_warm_start,
+            }
+        )
         for strat_name, stats in agg_summary.items():
             mlflow.log_metric(f"{strat_name}_unseen_mAP50", stats["mean_unseen_mAP50"])
             mlflow.log_metric(f"{strat_name}_unseen_ece", stats["mean_unseen_ece"])

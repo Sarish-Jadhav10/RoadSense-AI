@@ -6,7 +6,11 @@ from pathlib import Path
 
 import numpy as np
 
-from roadsense.evaluation import TemperatureScaler, compute_frame_uncertainty
+from roadsense.evaluation import (
+    TemperatureScaler,
+    compute_frame_uncertainty,
+    compute_informative_frame_uncertainty,
+)
 
 
 def test_temperature_scaler_reduces_overconfident_nll_and_ece(tmp_path: Path) -> None:
@@ -42,3 +46,12 @@ def test_compute_frame_uncertainty_ranges() -> None:
     empty = compute_frame_uncertainty([])
     assert 0.0 <= high_conf < uncertain <= 1.0
     assert 0.0 < empty <= 1.0
+
+
+def test_compute_informative_frame_uncertainty_penalizes_empty_and_rewards_rich_scenes() -> None:
+    empty = compute_informative_frame_uncertainty([])
+    single_ambig = compute_informative_frame_uncertainty([0.50])
+    busy_ambig = compute_informative_frame_uncertainty([0.50] * 6 + [0.95] * 4)
+    busy_easy = compute_informative_frame_uncertainty([0.98] * 10)
+    assert empty < single_ambig < busy_ambig
+    assert busy_easy < busy_ambig
