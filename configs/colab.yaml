@@ -3,8 +3,8 @@ environment: colab
 paths:
   data_root: /content/drive/MyDrive/RoadSense-AI/data
   raw_dir: /content/drive/MyDrive/RoadSense-AI/data/raw
-  interim_dir: /content/drive/MyDrive/RoadSense-AI/data/interim
-  processed_dir: /content/drive/MyDrive/RoadSense-AI/data/processed
+  interim_dir: /content/roadsense_work/interim
+  processed_dir: /content/roadsense_work/processed
   splits_dir: ./data/splits
   artifacts_dir: /content/drive/MyDrive/RoadSense-AI/artifacts
   checkpoints_dir: /content/drive/MyDrive/RoadSense-AI/artifacts/checkpoints

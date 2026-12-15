@@ -25,7 +25,11 @@ from roadsense.evaluation.temperature import (
     TemperatureScaler,
     compute_informative_frame_uncertainty,
 )
-from roadsense.models.detector import _default_yolo_factory, collect_split_predictions
+from roadsense.models.detector import (
+    _default_yolo_factory,
+    _release_cuda_memory,
+    collect_split_predictions,
+)
 from roadsense.reproducibility import set_seed
 from roadsense.runtime import ensure_output_dirs, resolve_device
 
@@ -176,16 +180,20 @@ def run_al_selection_pipeline(
     device = resolve_device(str(hw_cfg.get("device", "auto")))
     factory = model_factory or _default_yolo_factory
     model = factory(str(weights_path))
-
-    frame_preds, _ = collect_split_predictions(
-        model=model,
-        image_paths=al_paths,
-        imgsz=int(cfg["model"]["imgsz"]),
-        conf_threshold=float(eval_cfg.get("conf_threshold", 0.25)),
-        iou_threshold=float(eval_cfg.get("iou_threshold", 0.50)),
-        device=device,
-        match_gt=False,
-    )
+    try:
+        frame_preds, _ = collect_split_predictions(
+            model=model,
+            image_paths=al_paths,
+            imgsz=int(cfg["model"]["imgsz"]),
+            conf_threshold=float(eval_cfg.get("conf_threshold", 0.25)),
+            iou_threshold=float(eval_cfg.get("iou_threshold", 0.50)),
+            device=device,
+            batch_size=int(hw_cfg["batch_size"]),
+            match_gt=False,
+        )
+    finally:
+        del model
+        _release_cuda_memory()
 
     empty_unc = float(al_cfg.get("empty_frame_uncertainty", 0.15))
     richness_ref = int(al_cfg.get("richness_ref_boxes", 8))

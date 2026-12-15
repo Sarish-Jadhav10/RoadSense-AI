@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import json
 import os
 import tempfile
@@ -171,6 +172,12 @@ def _to_numpy(value: Any) -> np.ndarray:
     return np.asarray(value)
 
 
+def _release_cuda_memory() -> None:
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
+
 def collect_split_predictions(
     model: Any,
     image_paths: list[Path],
@@ -178,63 +185,71 @@ def collect_split_predictions(
     conf_threshold: float,
     iou_threshold: float,
     device: str,
+    batch_size: int = 8,
     match_gt: bool = True,
 ) -> tuple[list[dict[str, Any]], float]:
-    """Run batched/streamed inference over image_paths and optionally match GT boxes."""
+    """Run chunked streamed inference over image_paths and optionally match GT boxes."""
     frame_outputs: list[dict[str, Any]] = []
     t_start = time.perf_counter()
-    pred_stream = model.predict(
-        source=[str(p) for p in image_paths],
-        imgsz=imgsz,
-        conf=conf_threshold,
-        iou=iou_threshold,
-        device=device,
-        stream=True,
-        verbose=False,
-    )
+    chunk_size = 128
 
-    for img_path, pred_res in zip(image_paths, pred_stream):
-        boxes_obj = getattr(pred_res, "boxes", None)
-        if boxes_obj is None or len(boxes_obj) == 0:
-            p_boxes = np.empty((0, 4), dtype=np.float64)
-            p_cls = np.empty(0, dtype=np.int64)
-            p_conf = np.empty(0, dtype=np.float64)
-        else:
-            p_boxes = _to_numpy(boxes_obj.xyxy)
-            p_cls = _to_numpy(boxes_obj.cls).astype(np.int64)
-            p_conf = _to_numpy(boxes_obj.conf).astype(np.float64)
-
-        if match_gt:
-            orig_shape = getattr(pred_res, "orig_shape", None)
-            if orig_shape and len(orig_shape) >= 2:
-                img_h, img_w = int(orig_shape[0]), int(orig_shape[1])
-            else:
-                with Image.open(img_path) as im:
-                    img_w, img_h = im.size
-            gt_boxes, gt_classes = _load_yolo_gt_boxes(img_path, width=img_w, height=img_h)
-            matched_confs, matched_ok = match_predictions_to_gt(
-                pred_boxes=p_boxes,
-                pred_classes=p_cls,
-                pred_scores=p_conf,
-                gt_boxes=gt_boxes,
-                gt_classes=gt_classes,
-                iou_threshold=iou_threshold,
+    with torch.inference_mode():
+        for start in range(0, len(image_paths), chunk_size):
+            chunk_paths = image_paths[start : start + chunk_size]
+            pred_stream = model.predict(
+                source=[str(p) for p in chunk_paths],
+                imgsz=imgsz,
+                batch=batch_size,
+                conf=conf_threshold,
+                iou=iou_threshold,
+                device=device,
+                stream=True,
+                verbose=False,
             )
-            num_gt = int(gt_boxes.shape[0])
-        else:
-            matched_confs = np.clip(p_conf.ravel(), 0.0, 1.0)
-            matched_ok = np.empty(0, dtype=np.float64)
-            num_gt = 0
 
-        frame_outputs.append(
-            {
-                "image_path": img_path,
-                "confidences": matched_confs,
-                "classes": p_cls,
-                "is_correct": matched_ok,
-                "num_gt": num_gt,
-            }
-        )
+            for img_path, pred_res in zip(chunk_paths, pred_stream):
+                boxes_obj = getattr(pred_res, "boxes", None)
+                if boxes_obj is None or len(boxes_obj) == 0:
+                    p_boxes = np.empty((0, 4), dtype=np.float64)
+                    p_cls = np.empty(0, dtype=np.int64)
+                    p_conf = np.empty(0, dtype=np.float64)
+                else:
+                    p_boxes = _to_numpy(boxes_obj.xyxy)
+                    p_cls = _to_numpy(boxes_obj.cls).astype(np.int64)
+                    p_conf = _to_numpy(boxes_obj.conf).astype(np.float64)
+
+                if match_gt:
+                    orig_shape = getattr(pred_res, "orig_shape", None)
+                    if orig_shape and len(orig_shape) >= 2:
+                        img_h, img_w = int(orig_shape[0]), int(orig_shape[1])
+                    else:
+                        with Image.open(img_path) as im:
+                            img_w, img_h = im.size
+                    gt_boxes, gt_classes = _load_yolo_gt_boxes(img_path, width=img_w, height=img_h)
+                    matched_confs, matched_ok = match_predictions_to_gt(
+                        pred_boxes=p_boxes,
+                        pred_classes=p_cls,
+                        pred_scores=p_conf,
+                        gt_boxes=gt_boxes,
+                        gt_classes=gt_classes,
+                        iou_threshold=iou_threshold,
+                    )
+                    num_gt = int(gt_boxes.shape[0])
+                else:
+                    matched_confs = np.clip(p_conf.ravel(), 0.0, 1.0)
+                    matched_ok = np.empty(0, dtype=np.float64)
+                    num_gt = 0
+
+                frame_outputs.append(
+                    {
+                        "image_path": img_path,
+                        "confidences": matched_confs,
+                        "classes": p_cls,
+                        "is_correct": matched_ok,
+                        "num_gt": num_gt,
+                    }
+                )
+            _release_cuda_memory()
 
     elapsed = max(1e-6, time.perf_counter() - t_start)
     return frame_outputs, elapsed
@@ -247,6 +262,9 @@ def train_baseline_detector(
     epochs: int | None = None,
     batch_size: int | None = None,
     lr0: float | None = None,
+    optimizer: str | None = None,
+    patience: int | None = None,
+    warmup_epochs: float | None = None,
     run_name: str | None = None,
     model_factory: Callable[[str], Any] | None = None,
 ) -> dict[str, Any]:
@@ -267,8 +285,15 @@ def train_baseline_detector(
     resolved_imgsz = int(model_cfg["imgsz"])
     resolved_workers = int(hw_cfg.get("num_workers", 2))
     resolved_lr0 = float(lr0 if lr0 is not None else train_cfg.get("lr0", 0.01))
+    resolved_optimizer = str(optimizer or train_cfg.get("optimizer", "auto"))
+    resolved_patience = int(patience if patience is not None else train_cfg.get("patience", 5))
+    resolved_warmup = float(warmup_epochs if warmup_epochs is not None else train_cfg.get("warmup_epochs", 3.0))
     resolved_run_name = run_name or str(train_cfg.get("run_name", "yolov8n-source"))
     checkpoints_dir = Path(cfg["paths"]["checkpoints_dir"]).resolve()
+
+    tracking_uri = _normalize_mlflow_uri(str(cfg["paths"]["mlflow_tracking_uri"]))
+    mlflow.set_tracking_uri(tracking_uri)
+    mlflow.set_experiment(str(train_cfg.get("experiment_name", "roadsense-baseline")))
 
     if device == "cuda" and torch.cuda.is_available():
         torch.cuda.reset_peak_memory_stats()
@@ -276,40 +301,43 @@ def train_baseline_detector(
     factory = model_factory or _default_yolo_factory
     t0 = time.perf_counter()
     model = factory(resolved_weights)
-    results = model.train(
-        data=str(yaml_path.resolve()),
-        epochs=resolved_epochs,
-        imgsz=resolved_imgsz,
-        batch=resolved_batch,
-        device=device,
-        workers=resolved_workers,
-        seed=seed,
-        lr0=resolved_lr0,
-        patience=int(train_cfg.get("patience", 5)),
-        amp=bool(hw_cfg.get("amp", True)),
-        project=str(checkpoints_dir),
-        name=resolved_run_name,
-        exist_ok=True,
-    )
-    duration_sec = round(time.perf_counter() - t0, 3)
+    try:
+        results = model.train(
+            data=str(yaml_path.resolve()),
+            epochs=resolved_epochs,
+            imgsz=resolved_imgsz,
+            batch=resolved_batch,
+            device=device,
+            workers=resolved_workers,
+            seed=seed,
+            lr0=resolved_lr0,
+            optimizer=resolved_optimizer,
+            patience=resolved_patience,
+            warmup_epochs=resolved_warmup,
+            amp=bool(hw_cfg.get("amp", True)),
+            project=str(checkpoints_dir),
+            name=resolved_run_name,
+            exist_ok=True,
+        )
+        duration_sec = round(time.perf_counter() - t0, 3)
 
-    peak_vram_gb = 0.0
-    if device == "cuda" and torch.cuda.is_available():
-        peak_vram_gb = round(torch.cuda.max_memory_allocated() / (1024**3), 4)
+        peak_vram_gb = 0.0
+        if device == "cuda" and torch.cuda.is_available():
+            peak_vram_gb = round(torch.cuda.max_memory_allocated() / (1024**3), 4)
 
-    save_dir = Path(getattr(results, "save_dir", checkpoints_dir / resolved_run_name))
-    best_pt = save_dir / "weights" / "best.pt"
-    last_pt = save_dir / "weights" / "last.pt"
-    final_weights = best_pt if best_pt.is_file() else (last_pt if last_pt.is_file() else None)
+        save_dir = Path(getattr(results, "save_dir", checkpoints_dir / resolved_run_name))
+        best_pt = save_dir / "weights" / "best.pt"
+        last_pt = save_dir / "weights" / "last.pt"
+        final_weights = best_pt if best_pt.is_file() else (last_pt if last_pt.is_file() else None)
 
-    metrics = _extract_ultralytics_metrics(results)
-    metrics["train_duration_sec"] = duration_sec
-    metrics["peak_vram_gb"] = peak_vram_gb
+        metrics = _extract_ultralytics_metrics(results)
+        metrics["train_duration_sec"] = duration_sec
+        metrics["peak_vram_gb"] = peak_vram_gb
+    finally:
+        del model
+        _release_cuda_memory()
 
     runtime_info = get_runtime_info(device)
-    tracking_uri = _normalize_mlflow_uri(str(cfg["paths"]["mlflow_tracking_uri"]))
-    mlflow.set_tracking_uri(tracking_uri)
-    mlflow.set_experiment(str(train_cfg.get("experiment_name", "roadsense-baseline")))
 
     with mlflow.start_run(run_name=resolved_run_name) as run:
         mlflow.log_params(
@@ -387,73 +415,81 @@ def evaluate_detector_across_domains(
     gpu_label = runtime_info["gpus"][0]["name"] if runtime_info["gpus"] else "cpu"
 
     split_reports: dict[str, dict[str, Any]] = {}
-    with tempfile.TemporaryDirectory() as tmp_dir_str:
-        tmp_dir = Path(tmp_dir_str)
-        for split_name in target_splits:
-            list_file = _resolve_split_image_list(yaml_path, split_name)
-            if list_file is None:
-                split_reports[split_name] = {"status": "skipped_missing", "num_images": 0}
-                continue
-            image_paths = _read_split_images(list_file)
-            if not image_paths:
-                split_reports[split_name] = {"status": "skipped_empty", "num_images": 0}
-                continue
+    try:
+        with tempfile.TemporaryDirectory() as tmp_dir_str:
+            tmp_dir = Path(tmp_dir_str)
+            for split_name in target_splits:
+                list_file = _resolve_split_image_list(yaml_path, split_name)
+                if list_file is None:
+                    split_reports[split_name] = {"status": "skipped_missing", "num_images": 0}
+                    continue
+                image_paths = _read_split_images(list_file)
+                if not image_paths:
+                    split_reports[split_name] = {"status": "skipped_empty", "num_images": 0}
+                    continue
 
-            eval_yaml = _write_split_eval_yaml(yaml_path, split_name, list_file, tmp_dir)
-            val_results = model.val(
-                data=str(eval_yaml),
-                split="val",
-                imgsz=imgsz,
-                batch=batch_size,
-                conf=resolved_conf,
-                iou=resolved_iou,
-                device=device,
-                workers=workers,
-                verbose=False,
-            )
-            det_metrics = _extract_ultralytics_metrics(val_results)
+                eval_yaml = _write_split_eval_yaml(yaml_path, split_name, list_file, tmp_dir)
+                val_results = model.val(
+                    data=str(eval_yaml),
+                    split="val",
+                    imgsz=imgsz,
+                    batch=batch_size,
+                    conf=resolved_conf,
+                    iou=resolved_iou,
+                    device=device,
+                    workers=workers,
+                    plots=False,
+                    verbose=False,
+                )
+                det_metrics = _extract_ultralytics_metrics(val_results)
+                del val_results
+                _release_cuda_memory()
 
-            frame_outputs, pred_elapsed = collect_split_predictions(
-                model=model,
-                image_paths=image_paths,
-                imgsz=imgsz,
-                conf_threshold=resolved_conf,
-                iou_threshold=resolved_iou,
-                device=device,
-                match_gt=True,
-            )
-            all_confs = [
-                item["confidences"] for item in frame_outputs if item["confidences"].size > 0
-            ]
-            all_correct = [
-                item["is_correct"] for item in frame_outputs if item["is_correct"].size > 0
-            ]
-            total_gt = sum(int(item["num_gt"]) for item in frame_outputs)
+                frame_outputs, pred_elapsed = collect_split_predictions(
+                    model=model,
+                    image_paths=image_paths,
+                    imgsz=imgsz,
+                    conf_threshold=resolved_conf,
+                    iou_threshold=resolved_iou,
+                    device=device,
+                    batch_size=batch_size,
+                    match_gt=True,
+                )
+                all_confs = [
+                    item["confidences"] for item in frame_outputs if item["confidences"].size > 0
+                ]
+                all_correct = [
+                    item["is_correct"] for item in frame_outputs if item["is_correct"].size > 0
+                ]
+                total_gt = sum(int(item["num_gt"]) for item in frame_outputs)
 
-            confs_cat = np.concatenate(all_confs) if all_confs else np.empty(0, dtype=np.float64)
-            correct_cat = (
-                np.concatenate(all_correct) if all_correct else np.empty(0, dtype=np.float64)
-            )
-            cal_result = compute_calibration_metrics(
-                confidences=confs_cat,
-                is_correct=correct_cat,
-                num_ground_truth=total_gt,
-                n_bins=ece_bins,
-            )
+                confs_cat = np.concatenate(all_confs) if all_confs else np.empty(0, dtype=np.float64)
+                correct_cat = (
+                    np.concatenate(all_correct) if all_correct else np.empty(0, dtype=np.float64)
+                )
+                cal_result = compute_calibration_metrics(
+                    confidences=confs_cat,
+                    is_correct=correct_cat,
+                    num_ground_truth=total_gt,
+                    n_bins=ece_bins,
+                )
 
-            ms_per_frame = round((pred_elapsed / len(image_paths)) * 1000.0, 3)
-            fps = round(len(image_paths) / pred_elapsed, 3)
+                ms_per_frame = round((pred_elapsed / len(image_paths)) * 1000.0, 3)
+                fps = round(len(image_paths) / pred_elapsed, 3)
 
-            split_reports[split_name] = {
-                "status": "evaluated",
-                "num_images": len(image_paths),
-                "device": device,
-                "gpu_name": gpu_label,
-                "ms_per_frame": ms_per_frame,
-                "fps": fps,
-                "detection_metrics": det_metrics,
-                "calibration": cal_result.to_dict(),
-            }
+                split_reports[split_name] = {
+                    "status": "evaluated",
+                    "num_images": len(image_paths),
+                    "device": device,
+                    "gpu_name": gpu_label,
+                    "ms_per_frame": ms_per_frame,
+                    "fps": fps,
+                    "detection_metrics": det_metrics,
+                    "calibration": cal_result.to_dict(),
+                }
+    finally:
+        del model
+        _release_cuda_memory()
 
     shift_summary: dict[str, dict[str, float]] = {}
     src_report = split_reports.get("source_test", {})
@@ -555,15 +591,20 @@ def fit_temperature_calibration(
 
     factory = model_factory or _default_yolo_factory
     model = factory(str(weights_path))
-    frame_outputs, _ = collect_split_predictions(
-        model=model,
-        image_paths=image_paths,
-        imgsz=imgsz,
-        conf_threshold=conf,
-        iou_threshold=iou,
-        device=device,
-        match_gt=True,
-    )
+    try:
+        frame_outputs, _ = collect_split_predictions(
+            model=model,
+            image_paths=image_paths,
+            imgsz=imgsz,
+            conf_threshold=conf,
+            iou_threshold=iou,
+            device=device,
+            batch_size=int(hw_cfg["batch_size"]),
+            match_gt=True,
+        )
+    finally:
+        del model
+        _release_cuda_memory()
 
     all_confs = [item["confidences"] for item in frame_outputs if item["confidences"].size > 0]
     all_correct = [item["is_correct"] for item in frame_outputs if item["is_correct"].size > 0]

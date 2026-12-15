@@ -140,7 +140,7 @@ def test_run_al_experiment_and_cli(
     assert Path(summary["comparison_csv"]).is_file()
     assert Path(summary["comparison_json"]).is_file()
     assert summary["warm_start"] is True
-    assert summary["retrain_lr0"] == 0.003
+    assert summary["retrain_lr0"] == 0.0005
     agg = summary["aggregated_by_strategy"]
     assert agg["reliability_guided"]["delta_unseen_mAP50_vs_random"] > 0.0
 

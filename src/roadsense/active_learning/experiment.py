@@ -132,10 +132,17 @@ def run_al_experiment(
         al_cfg.get("warm_start", True) if warm_start is None else warm_start
     )
     resolved_retrain_lr0 = (
-        float(retrain_lr0 if retrain_lr0 is not None else al_cfg.get("retrain_lr0", 0.003))
+        float(retrain_lr0 if retrain_lr0 is not None else al_cfg.get("retrain_lr0", 0.0005))
         if use_warm_start
         else None
     )
+    resolved_retrain_optimizer = (
+        str(al_cfg.get("retrain_optimizer", "AdamW")) if use_warm_start else None
+    )
+    resolved_retrain_patience = (
+        int(al_cfg.get("retrain_patience", 0)) if use_warm_start else None
+    )
+    resolved_retrain_warmup = 1.0 if use_warm_start else None
     init_weights = weights or f"{cfg['model']['detector']}.pt"
 
     drift_report = run_drift_diagnostics(cfg=cfg)
@@ -214,6 +221,9 @@ def run_al_experiment(
                 weights=str(base_weights) if use_warm_start else init_weights,
                 epochs=resolved_retrain_epochs,
                 lr0=resolved_retrain_lr0,
+                optimizer=resolved_retrain_optimizer,
+                patience=resolved_retrain_patience,
+                warmup_epochs=resolved_retrain_warmup,
                 run_name=f"al-{strat}-seed{seed}",
                 model_factory=model_factory,
             )

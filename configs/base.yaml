@@ -87,4 +87,6 @@ active_learning:
   empty_frame_uncertainty: 0.15
   richness_ref_boxes: 8
   warm_start: true
-  retrain_lr0: 0.003
+  retrain_lr0: 0.0005
+  retrain_optimizer: AdamW
+  retrain_patience: 0
