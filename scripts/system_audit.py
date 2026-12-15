@@ -44,19 +44,18 @@ def format_bytes_gb(num_bytes: int) -> str:
     return f"{num_bytes / (1024 ** 3):.2f} GB"
 
 
-def report_disk_space(drives: tuple[str, ...]) -> None:
-    """Print total and free space for each requested drive root."""
+def report_disk_space(targets: tuple[str, ...]) -> None:
+    """Print total and free space for each requested drive root or mount path."""
     print("\n[Disk Space]")
-    for drive in drives:
-        root = f"{drive}:\\"
-        if os.path.exists(root):
-            usage = shutil.disk_usage(root)
+    for target in targets:
+        if os.path.exists(target):
+            usage = shutil.disk_usage(target)
             print(
-                f"  {drive}: free {format_bytes_gb(usage.free)} "
+                f"  {target:<14}: free {format_bytes_gb(usage.free)} "
                 f"/ total {format_bytes_gb(usage.total)}"
             )
         else:
-            print(f"  {drive}: not present")
+            print(f"  {target:<14}: not present")
 
 
 def report_pytorch_and_gpu() -> None:
@@ -98,7 +97,10 @@ def main() -> None:
     for pkg in KEY_PACKAGES:
         print(f"  {pkg:<16}: {get_package_version(pkg)}")
 
-    report_disk_space(("C", "D"))
+    if platform.system().lower() == "windows":
+        report_disk_space(("C:\\", "D:\\"))
+    else:
+        report_disk_space(("/", "/content/drive"))
 
 
 if __name__ == "__main__":

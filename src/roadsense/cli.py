@@ -6,6 +6,11 @@ import argparse
 import json
 from pathlib import Path
 
+from roadsense.active_learning import (
+    AL_STRATEGIES,
+    run_al_selection_pipeline,
+    run_drift_diagnostics,
+)
 from roadsense.config import load_config
 from roadsense.data import (
     assign_domains_and_splits,
@@ -14,7 +19,11 @@ from roadsense.data import (
     parse_bdd100k_labels,
     write_split_artifacts,
 )
-from roadsense.models import evaluate_detector_across_domains, train_baseline_detector
+from roadsense.models import (
+    evaluate_detector_across_domains,
+    fit_temperature_calibration,
+    train_baseline_detector,
+)
 from roadsense.reproducibility import set_seed
 from roadsense.runtime import get_runtime_info
 
@@ -103,6 +112,44 @@ def build_parser() -> argparse.ArgumentParser:
     eval_parser.add_argument("--conf", type=float, default=None)
     eval_parser.add_argument("--iou", type=float, default=None)
     eval_parser.add_argument("--report-name", type=str, default="baseline_shift_eval")
+
+    cal_parser = subparsers.add_parser(
+        "calibrate",
+        help="Fit post-hoc TemperatureScaler on validation predictions",
+    )
+    cal_parser.add_argument("--weights", type=Path, required=True)
+    cal_parser.add_argument("--env", choices=("local", "colab"), default=None)
+    cal_parser.add_argument("--dataset-yaml", type=Path, default=None)
+    cal_parser.add_argument("--split", type=str, default="source_val")
+    cal_parser.add_argument("--output", type=Path, default=None)
+
+    drift_parser = subparsers.add_parser(
+        "drift-report",
+        help="Run OOD feature-distance scoring and Evidently distribution drift checks",
+    )
+    drift_parser.add_argument("--env", choices=("local", "colab"), default=None)
+    drift_parser.add_argument("--manifest", type=Path, default=None)
+    drift_parser.add_argument("--raw-dir", type=Path, default=None)
+    drift_parser.add_argument("--reference-split", type=str, default="source_test")
+    drift_parser.add_argument("--target-splits", nargs="+", default=["al_pool", "unseen_shift"])
+    drift_parser.add_argument("--save-html", action="store_true")
+
+    al_parser = subparsers.add_parser(
+        "select-al",
+        help="Select sequences from al_pool using reliability-guided or ablation strategies",
+    )
+    al_parser.add_argument("--weights", type=Path, required=True)
+    al_parser.add_argument(
+        "--strategy",
+        choices=(*AL_STRATEGIES, "all"),
+        default="reliability_guided",
+    )
+    al_parser.add_argument("--budget-frames", type=int, default=None)
+    al_parser.add_argument("--env", choices=("local", "colab"), default=None)
+    al_parser.add_argument("--manifest", type=Path, default=None)
+    al_parser.add_argument("--raw-dir", type=Path, default=None)
+    al_parser.add_argument("--temperature-path", type=Path, default=None)
+    al_parser.add_argument("--output-dir", type=Path, default=None)
     return parser
 
 
@@ -187,6 +234,49 @@ def _run_eval_baseline(args: argparse.Namespace) -> int:
     return 0
 
 
+def _run_calibrate(args: argparse.Namespace) -> int:
+    cfg = load_config(env=args.env)
+    result = fit_temperature_calibration(
+        cfg=cfg,
+        weights_path=args.weights,
+        dataset_yaml=args.dataset_yaml,
+        split_name=args.split,
+        output_path=args.output,
+    )
+    print(json.dumps(result, indent=2))
+    return 0
+
+
+def _run_drift_report(args: argparse.Namespace) -> int:
+    cfg = load_config(env=args.env)
+    result = run_drift_diagnostics(
+        cfg=cfg,
+        manifest_path=args.manifest,
+        raw_dir=args.raw_dir,
+        reference_split=args.reference_split,
+        target_splits=args.target_splits,
+        save_html=args.save_html,
+    )
+    print(json.dumps(result, indent=2))
+    return 0
+
+
+def _run_select_al(args: argparse.Namespace) -> int:
+    cfg = load_config(env=args.env)
+    result = run_al_selection_pipeline(
+        cfg=cfg,
+        weights_path=args.weights,
+        strategy=args.strategy,
+        budget_frames=args.budget_frames,
+        manifest_path=args.manifest,
+        raw_dir=args.raw_dir,
+        temperature_path=args.temperature_path,
+        output_dir=args.output_dir,
+    )
+    print(json.dumps(result, indent=2))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run the RoadSense CLI."""
     parser = build_parser()
@@ -200,6 +290,12 @@ def main(argv: list[str] | None = None) -> int:
         return _run_train_baseline(args)
     if args.command == "eval-baseline":
         return _run_eval_baseline(args)
+    if args.command == "calibrate":
+        return _run_calibrate(args)
+    if args.command == "drift-report":
+        return _run_drift_report(args)
+    if args.command == "select-al":
+        return _run_select_al(args)
 
     return 1
 

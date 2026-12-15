@@ -19,6 +19,7 @@ from roadsense.evaluation.calibration import (
     compute_calibration_metrics,
     match_predictions_to_gt,
 )
+from roadsense.evaluation.temperature import TemperatureScaler
 from roadsense.reproducibility import set_seed
 from roadsense.runtime import ensure_output_dirs, get_runtime_info, resolve_device
 
@@ -168,6 +169,74 @@ def _to_numpy(value: Any) -> np.ndarray:
     if hasattr(value, "detach"):
         value = value.detach().cpu().numpy()
     return np.asarray(value)
+
+
+def collect_split_predictions(
+    model: Any,
+    image_paths: list[Path],
+    imgsz: int,
+    conf_threshold: float,
+    iou_threshold: float,
+    device: str,
+    match_gt: bool = True,
+) -> tuple[list[dict[str, Any]], float]:
+    """Run batched/streamed inference over image_paths and optionally match GT boxes."""
+    frame_outputs: list[dict[str, Any]] = []
+    t_start = time.perf_counter()
+    pred_stream = model.predict(
+        source=[str(p) for p in image_paths],
+        imgsz=imgsz,
+        conf=conf_threshold,
+        iou=iou_threshold,
+        device=device,
+        stream=True,
+        verbose=False,
+    )
+
+    for img_path, pred_res in zip(image_paths, pred_stream):
+        boxes_obj = getattr(pred_res, "boxes", None)
+        if boxes_obj is None or len(boxes_obj) == 0:
+            p_boxes = np.empty((0, 4), dtype=np.float64)
+            p_cls = np.empty(0, dtype=np.int64)
+            p_conf = np.empty(0, dtype=np.float64)
+        else:
+            p_boxes = _to_numpy(boxes_obj.xyxy)
+            p_cls = _to_numpy(boxes_obj.cls).astype(np.int64)
+            p_conf = _to_numpy(boxes_obj.conf).astype(np.float64)
+
+        if match_gt:
+            orig_shape = getattr(pred_res, "orig_shape", None)
+            if orig_shape and len(orig_shape) >= 2:
+                img_h, img_w = int(orig_shape[0]), int(orig_shape[1])
+            else:
+                with Image.open(img_path) as im:
+                    img_w, img_h = im.size
+            gt_boxes, gt_classes = _load_yolo_gt_boxes(img_path, width=img_w, height=img_h)
+            matched_confs, matched_ok = match_predictions_to_gt(
+                pred_boxes=p_boxes,
+                pred_classes=p_cls,
+                pred_scores=p_conf,
+                gt_boxes=gt_boxes,
+                gt_classes=gt_classes,
+                iou_threshold=iou_threshold,
+            )
+            num_gt = int(gt_boxes.shape[0])
+        else:
+            matched_confs = np.clip(p_conf.ravel(), 0.0, 1.0)
+            matched_ok = np.empty(0, dtype=np.float64)
+            num_gt = 0
+
+        frame_outputs.append(
+            {
+                "image_path": img_path,
+                "confidences": matched_confs,
+                "is_correct": matched_ok,
+                "num_gt": num_gt,
+            }
+        )
+
+    elapsed = max(1e-6, time.perf_counter() - t_start)
+    return frame_outputs, elapsed
 
 
 def train_baseline_detector(
@@ -341,51 +410,23 @@ def evaluate_detector_across_domains(
             )
             det_metrics = _extract_ultralytics_metrics(val_results)
 
-            all_confs: list[np.ndarray] = []
-            all_correct: list[np.ndarray] = []
-            total_gt = 0
-
-            t_pred_start = time.perf_counter()
-            pred_stream = model.predict(
-                source=[str(p) for p in image_paths],
+            frame_outputs, pred_elapsed = collect_split_predictions(
+                model=model,
+                image_paths=image_paths,
                 imgsz=imgsz,
-                conf=resolved_conf,
-                iou=resolved_iou,
+                conf_threshold=resolved_conf,
+                iou_threshold=resolved_iou,
                 device=device,
-                stream=True,
-                verbose=False,
+                match_gt=True,
             )
-            for img_path, pred_res in zip(image_paths, pred_stream):
-                orig_shape = getattr(pred_res, "orig_shape", None)
-                if orig_shape and len(orig_shape) >= 2:
-                    img_h, img_w = int(orig_shape[0]), int(orig_shape[1])
-                else:
-                    with Image.open(img_path) as im:
-                        img_w, img_h = im.size
+            all_confs = [
+                item["confidences"] for item in frame_outputs if item["confidences"].size > 0
+            ]
+            all_correct = [
+                item["is_correct"] for item in frame_outputs if item["is_correct"].size > 0
+            ]
+            total_gt = sum(int(item["num_gt"]) for item in frame_outputs)
 
-                gt_boxes, gt_classes = _load_yolo_gt_boxes(img_path, width=img_w, height=img_h)
-                total_gt += int(gt_boxes.shape[0])
-
-                boxes_obj = getattr(pred_res, "boxes", None)
-                if boxes_obj is None or len(boxes_obj) == 0:
-                    continue
-
-                p_boxes = _to_numpy(boxes_obj.xyxy)
-                p_cls = _to_numpy(boxes_obj.cls).astype(np.int64)
-                p_conf = _to_numpy(boxes_obj.conf)
-
-                matched_confs, matched_ok = match_predictions_to_gt(
-                    pred_boxes=p_boxes,
-                    pred_classes=p_cls,
-                    pred_scores=p_conf,
-                    gt_boxes=gt_boxes,
-                    gt_classes=gt_classes,
-                    iou_threshold=resolved_iou,
-                )
-                all_confs.append(matched_confs)
-                all_correct.append(matched_ok)
-
-            pred_elapsed = max(1e-6, time.perf_counter() - t_pred_start)
             confs_cat = np.concatenate(all_confs) if all_confs else np.empty(0, dtype=np.float64)
             correct_cat = (
                 np.concatenate(all_correct) if all_correct else np.empty(0, dtype=np.float64)
@@ -474,3 +515,70 @@ def evaluate_detector_across_domains(
         report["report_path"] = str(report_path)
 
     return report
+
+
+def fit_temperature_calibration(
+    cfg: dict[str, Any],
+    weights_path: str | Path,
+    dataset_yaml: Path | None = None,
+    split_name: str = "source_val",
+    conf_threshold: float | None = None,
+    iou_threshold: float | None = None,
+    output_path: Path | None = None,
+    model_factory: Callable[[str], Any] | None = None,
+) -> dict[str, Any]:
+    """Fit post-hoc TemperatureScaler on split_name predictions and persist JSON."""
+    dirs = ensure_output_dirs(cfg)
+    set_seed(
+        seed=int(cfg["project"]["seed"]),
+        deterministic=bool(cfg["project"].get("deterministic", True)),
+    )
+
+    yaml_path = _resolve_dataset_yaml(cfg, dataset_yaml=dataset_yaml)
+    list_file = _resolve_split_image_list(yaml_path, split_name)
+    if list_file is None:
+        raise FileNotFoundError(f"Split {split_name!r} list not found in {yaml_path}.")
+    image_paths = _read_split_images(list_file)
+    if not image_paths:
+        raise ValueError(f"Split {split_name!r} contains 0 images.")
+
+    eval_cfg = cfg.get("evaluation", {})
+    hw_cfg = cfg["hardware"]
+    device = resolve_device(str(hw_cfg.get("device", "auto")))
+    conf = float(conf_threshold if conf_threshold is not None else eval_cfg.get("conf_threshold", 0.25))
+    iou = float(iou_threshold if iou_threshold is not None else eval_cfg.get("iou_threshold", 0.50))
+    ece_bins = int(eval_cfg.get("ece_bins", 10))
+    imgsz = int(cfg["model"]["imgsz"])
+
+    factory = model_factory or _default_yolo_factory
+    model = factory(str(weights_path))
+    frame_outputs, _ = collect_split_predictions(
+        model=model,
+        image_paths=image_paths,
+        imgsz=imgsz,
+        conf_threshold=conf,
+        iou_threshold=iou,
+        device=device,
+        match_gt=True,
+    )
+
+    all_confs = [item["confidences"] for item in frame_outputs if item["confidences"].size > 0]
+    all_correct = [item["is_correct"] for item in frame_outputs if item["is_correct"].size > 0]
+    confs_cat = np.concatenate(all_confs) if all_confs else np.empty(0, dtype=np.float64)
+    correct_cat = np.concatenate(all_correct) if all_correct else np.empty(0, dtype=np.float64)
+    total_gt = sum(int(item["num_gt"]) for item in frame_outputs)
+
+    scaler = TemperatureScaler().fit(
+        confidences=confs_cat,
+        is_correct=correct_cat,
+        num_ground_truth=total_gt,
+        n_bins=ece_bins,
+    )
+    save_target = Path(output_path) if output_path is not None else (dirs["reports_dir"] / "temperature_scaler.json")
+    scaler.save(save_target)
+
+    result = scaler.to_dict()
+    result["split_name"] = split_name
+    result["num_images"] = len(image_paths)
+    result["scaler_path"] = str(save_target)
+    return result
